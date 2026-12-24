@@ -1,42 +1,62 @@
+
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer
 
 local MAX_DISTANCE = 150
-local ARRIVAL_DISTANCE = 4
+local ARRIVAL_DISTANCE = 2
 local CHECK_INTERVAL = 1
 
--- Koordinat tersimpan
+-- Tujuan disimpan sekali
 local DESTINATION = nil
 
-local character, humanoid, root
+local character
+local humanoid
+local root
 
-local function setupCharacter()
-    character = player.Character or player.CharacterAdded:Wait()
-    humanoid = character:WaitForChild("Humanoid")
-    root = character:WaitForChild("HumanoidRootPart")
+local function setupCharacter(char)
+    character = char
 
-    -- Simpan hanya sekali
+    humanoid = char:WaitForChild("Humanoid")
+    root = char:WaitForChild("HumanoidRootPart")
+
     if not DESTINATION then
         DESTINATION = root.Position
         print("Lokasi tersimpan:", DESTINATION)
     end
+
+    print("Character siap:", char.Name)
 end
 
-setupCharacter()
+-- Karakter pertama
+setupCharacter(
+    player.Character or player.CharacterAdded:Wait()
+)
+
+-- Deteksi respawn
+player.CharacterAdded:Connect(function(char)
+    setupCharacter(char)
+end)
 
 local timer = 0
 
 RunService.Heartbeat:Connect(function(dt)
     timer += dt
 
-    if timer < CHECK_INTERVAL then return end
+    if timer < CHECK_INTERVAL then
+        return
+    end
+
     timer = 0
 
+    if not DESTINATION then return end
+    if not character or not character.Parent then return end
+    if not humanoid or humanoid.Health <= 0 then return end
     if not root or not root.Parent then return end
 
-    local distance = (root.Position - DESTINATION).Magnitude
+    local distance =
+        (root.Position - DESTINATION).Magnitude
 
     if distance > MAX_DISTANCE then
         return
@@ -47,8 +67,4 @@ RunService.Heartbeat:Connect(function(dt)
     end
 end)
 
-player.CharacterAdded:Connect(function()
-    setupCharacter()
-end)
-
-print("Auto Walk aktif!")
+print("Auto Walk terbaru aktif!")
