@@ -1,70 +1,235 @@
-
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
+local PathfindingService = game:GetService("PathfindingService")
 
-local player = Players.LocalPlayer
+local Player = Players.LocalPlayer
 
+-- KONFIGURASI
 local MAX_DISTANCE = 150
-local ARRIVAL_DISTANCE = 2
-local CHECK_INTERVAL = 1
+local ARRIVAL_DISTANCE = 4
+local REPATH_INTERVAL = 2
+local WAYPOINT_TIMEOUT = 5
+local STUCK_TIMEOUT = 2.5
+local STUCK_MIN_MOVE = 0.5
+local MAX_STUCK_RETRIES = 3
 
--- Tujuan disimpan sekali
-local DESTINATION = nil
+-- DESTINATION
+local Destination = nil
 
-local character
-local humanoid
-local root
+-- STATE
+local Character, Humanoid, Root
+local Active = true
+local LastPath = 0
+local CurrentRunId = 0
+local StuckCount = 0
 
-local function setupCharacter(char)
-    character = char
+local function SetupCharacter(char)
+    CurrentRunId += 1
+    Character = char
+    Humanoid = char:WaitForChild("Humanoid")
+    Root = char:WaitForChild("HumanoidRootPart")
 
-    humanoid = char:WaitForChild("Humanoid")
-    root = char:WaitForChild("HumanoidRootPart")
-
-    if not DESTINATION then
-        DESTINATION = root.Position
-        print("Lokasi tersimpan:", DESTINATION)
+    if not Destination then
+        Destination = Root.Position
+        print("Destination disimpan:", Destination)
     end
 
-    print("Character siap:", char.Name)
+    StuckCount = 0
+    print("Character siap")
 end
 
--- Karakter pertama
-setupCharacter(
-    player.Character or player.CharacterAdded:Wait()
-)
+local function ValidCharacter()
+    return Character
+        and Character.Parent
+        and Humanoid
+        and Humanoid.Health > 0
+        and Root
+        and Root.Parent
+end
 
--- Deteksi respawn
-player.CharacterAdded:Connect(function(char)
-    setupCharacter(char)
-end)
+local function StopMovement()
+    if ValidCharacter() then
+        Humanoid:Move(Vector3.zero)
+        Humanoid:MoveTo(Root.Position)
+    end
+end
 
-local timer = 0
-
-RunService.Heartbeat:Connect(function(dt)
-    timer += dt
-
-    if timer < CHECK_INTERVAL then
+local function TryUnstuck(runId)
+    if not ValidCharacter() or runId ~= CurrentRunId then
         return
     end
 
-    timer = 0
+    StuckCount += 1
+    warn("Terdeteksi stuck! Percobaan unstuck ke-" .. StuckCount)
 
-    if not DESTINATION then return end
-    if not character or not character.Parent then return end
-    if not humanoid or humanoid.Health <= 0 then return end
-    if not root or not root.Parent then return end
+    -- Lompat + geser sedikit ke belakang dan samping secara bergantian
+    Humanoid.Jump = true
+    local backDir = -Root.CFrame.LookVector
+    local sideDir = (StuckCount % 2 == 0) and Root.CFrame.RightVector or -Root.CFrame.RightVector
+    local escapePos = Root.Position + (backDir * 4) + (sideDir * 3)
 
-    local distance =
-        (root.Position - DESTINATION).Magnitude
+    Humanoid:MoveTo(escapePos)
+    task.wait(0.6)
 
-    if distance > MAX_DISTANCE then
+    -- Jika sudah berulang kali gagal, jeda sebentar supaya tidak spam pathfinding
+    if StuckCount >= MAX_STUCK_RETRIES then
+        warn("Terlalu sering stuck, jeda 3 detik...")
+        if runId == CurrentRunId then
+            StopMovement()
+        end
+        StuckCount = 0
+        task.wait(3)
+    end
+end
+
+local function CalculatePath()
+    if not ValidCharacter() or not Destination then
+        return nil
+    end
+
+    local path = PathfindingService:CreatePath({
+        AgentRadius = 2,
+        AgentHeight = 5,
+        AgentCanJump = true,
+    })
+
+    local success, err = pcall(function()
+        path:ComputeAsync(Root.Position, Destination)
+    end)
+
+    if not success or path.Status ~= Enum.PathStatus.Success then
+        warn("Path gagal dihitung:", err or path.Status)
+        return nil
+    end
+
+    return path
+end
+
+local function FollowPath(path, runId)
+    local waypoints = path:GetWaypoints()
+    if #waypoints < 2 then
         return
     end
 
-    if distance > ARRIVAL_DISTANCE then
-        humanoid:MoveTo(DESTINATION)
+    local isBlocked = false
+    local currentIndex = 2
+    local blockedConn = path.Blocked:Connect(function(blockedWaypointIndex)
+        if blockedWaypointIndex >= currentIndex then
+            isBlocked = true
+        end
+    end)
+
+    -- Mulai dari index 2 agar tidak balik ke titik awal (index 1)
+    for index = 2, #waypoints do
+        currentIndex = index
+        local waypoint = waypoints[index]
+
+        if not Active or not ValidCharacter() or runId ~= CurrentRunId or isBlocked then
+            blockedConn:Disconnect()
+            return
+        end
+
+        local distToDest = (Root.Position - Destination).Magnitude
+        if distToDest <= ARRIVAL_DISTANCE or distToDest > MAX_DISTANCE then
+            StopMovement()
+            blockedConn:Disconnect()
+            return
+        end
+
+        if waypoint.Action == Enum.PathWaypointAction.Jump then
+            Humanoid.Jump = true
+        end
+
+        Humanoid:MoveTo(waypoint.Position)
+
+        local finished = false
+        local reached = false
+        local moveConn = Humanoid.MoveToFinished:Connect(function(success)
+            reached = success
+            finished = true
+        end)
+
+        local startTime = os.clock()
+        local lastPos = Root.Position
+        local lastMoveTime = os.clock()
+
+        while not finished and not isBlocked and os.clock() - startTime < WAYPOINT_TIMEOUT do
+            if not Active or not ValidCharacter() or runId ~= CurrentRunId then
+                moveConn:Disconnect()
+                blockedConn:Disconnect()
+                return
+            end
+
+            if (Root.Position - Destination).Magnitude > MAX_DISTANCE then
+                StopMovement()
+                moveConn:Disconnect()
+                blockedConn:Disconnect()
+                return
+            end
+
+            -- Cek pergerakan nyata karakter
+            if (Root.Position - lastPos).Magnitude >= STUCK_MIN_MOVE then
+                lastPos = Root.Position
+                lastMoveTime = os.clock()
+            elseif os.clock() - lastMoveTime >= STUCK_TIMEOUT then
+                moveConn:Disconnect()
+                blockedConn:Disconnect()
+                TryUnstuck(runId)
+                return
+            end
+
+            task.wait(0.1)
+        end
+
+        moveConn:Disconnect()
+
+        if isBlocked then
+            warn("Jalur terhalang di depan, hitung ulang...")
+            blockedConn:Disconnect()
+            return
+        end
+
+        if not reached then
+            warn("Waypoint gagal dicapai, menjalankan unstuck...")
+            blockedConn:Disconnect()
+            TryUnstuck(runId)
+            return
+        end
+
+        -- Berhasil maju, reset hitungan stuck
+        StuckCount = 0
+    end
+
+    blockedConn:Disconnect()
+end
+
+-- INISIALISASI & RESPAWN
+SetupCharacter(Player.Character or Player.CharacterAdded:Wait())
+Player.CharacterAdded:Connect(SetupCharacter)
+
+-- LOOP UTAMA
+task.spawn(function()
+    while Active do
+        task.wait(0.5)
+
+        if not ValidCharacter() or not Destination then
+            continue
+        end
+
+        local distance = (Root.Position - Destination).Magnitude
+        if distance > MAX_DISTANCE or distance <= ARRIVAL_DISTANCE then
+            StopMovement()
+            StuckCount = 0
+            continue
+        end
+
+        if os.clock() - LastPath >= REPATH_INTERVAL then
+            LastPath = os.clock()
+            local path = CalculatePath()
+            if path then
+                FollowPath(path, CurrentRunId)
+            end
+        end
     end
 end)
 
-print("Auto Walk terbaru aktif!")
+print("Auto Walk V3 siap!")
