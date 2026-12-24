@@ -4,13 +4,13 @@ local PathfindingService = game:GetService("PathfindingService")
 local Player = Players.LocalPlayer
 
 -- KONFIGURASI
-local MAX_DISTANCE = 150
-local ARRIVAL_DISTANCE = 4
+local MAX_DISTANCE = 1500
+local ARRIVAL_DISTANCE = 2
 local REPATH_INTERVAL = 2
 local WAYPOINT_TIMEOUT = 5
 local STUCK_TIMEOUT = 2.5
 local STUCK_MIN_MOVE = 0.5
-local MAX_STUCK_RETRIES = 3
+local MAX_STUCK_RETRIES = 1000
 
 -- DESTINATION
 local Destination = nil
