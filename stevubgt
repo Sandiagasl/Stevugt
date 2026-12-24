@@ -1,0 +1,25 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+local root = character:WaitForChild("HumanoidRootPart")
+
+-- Simpan posisi saat script pertama dijalankan
+local destination = root.Position
+
+print("Tujuan tersimpan:", destination)
+
+local threshold = 5
+
+RunService.Heartbeat:Connect(function()
+    if not character.Parent then return end
+
+    local distance = (root.Position - destination).Magnitude
+
+    if distance > threshold then
+        humanoid:MoveTo(destination)
+    end
+end)
